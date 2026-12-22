@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { proxyApp, controlApp } from "../src/http.ts";
+import { loginOriginsSchema } from "../src/loginOrigins.ts";
 import { issueSchema } from "../src/protocol.ts";
 import { Sessions, sessionSeconds } from "../src/sessions.ts";
 
@@ -12,9 +13,9 @@ const request = { site, workspace, path: "/project/123" };
 const target = issueSchema.parse(request);
 const cookieName = "__Host-roy-session";
 
-function fixture() {
+function fixture(origins = origin) {
   const sessions = new Sessions();
-  const proxy = proxyApp(sessions, origin);
+  const proxy = proxyApp(sessions, loginOriginsSchema.parse(origins));
   const control = controlApp(sessions);
   const headers = { host: site, "X-Roy-Workspace": workspace };
   const ticket = sessions.issue(target);
@@ -214,4 +215,74 @@ test("control handlers are separate and validate scope", async () => {
   assert.equal((await control.request("/_roy/login", post)).status, 404);
   assert.equal((await control.request("/issue-ticket", post)).status, 200);
   assert.equal((await control.request("/revoke", { method: "POST", body: "{}" })).status, 400);
+});
+
+test("staging allows dashboard previews, machine names and local development ports only for login", async () => {
+  const staging = [
+    "https://*-dashboard.example.org:*",
+    "https://*.machines.example.org:*",
+    "http://localhost:*",
+    "https://localhost:*",
+    "http://127.0.0.1:*",
+    "https://127.0.0.1:*",
+  ].join(" ");
+  for (const from of [
+    "https://main-dashboard.example.org",
+    "https://branch-123-dashboard.example.org:8443",
+    "https://dev-2.machines.example.org:5173",
+    "http://localhost:5173",
+    "https://localhost",
+    "http://127.0.0.1",
+    "https://127.0.0.1:5173",
+  ]) {
+    assert.equal((await fixture().login({ origin: from })).status, 403, from);
+    const { login, verify } = fixture(staging);
+    const result = await login({ origin: from });
+    assert.equal(result.status, 303, from);
+    const cookie = result.headers.get("set-cookie").split(";")[0];
+    assert.equal((await verify(cookie, { origin: from })).status, 403);
+  }
+  const { login } = fixture(staging);
+  for (const from of [
+    origin,
+    "null",
+    "https://-dashboard.example.org",
+    "http://main-dashboard.example.org",
+    "https://nested.main-dashboard.example.org",
+    "https://main-dashboard.example.org.evil.test",
+    "https://machines.example.org",
+    "https://deep.dev.machines.example.org",
+    "http://dev.machines.example.org",
+    "http://localhost.example.org",
+    "http://127.0.0.2",
+    "http://127.0.0.1:99999",
+    "https://user@dev.machines.example.org",
+    "https://dev.machines.example.org/path",
+    "http://localhost:5173 https://localhost",
+  ]) {
+    assert.equal((await login({ origin: from })).status, 403, from);
+  }
+  assert.equal((await login({ origin: "http://localhost" })).status, 303);
+});
+
+test("exact dashboard origins include the port and malformed settings fail at startup", async () => {
+  const { login } = fixture(origin + " https://other.example.com:8443");
+  assert.equal((await login({ origin: origin + ":8443" })).status, 403);
+  assert.equal((await login({ origin: "https://other.example.com" })).status, 403);
+  assert.equal((await login({ origin: "https://other.example.com:8443" })).status, 303);
+  for (const value of [
+    "",
+    "*",
+    "https://*:*",
+    "https://app.*.example.com",
+    "https://**.example.com",
+    "https://example.org/",
+    "http://example.org",
+    "https://app.example.org:99:*",
+    "https://app.example.org bad",
+    "https://user@example.com",
+    "file:///tmp",
+  ]) {
+    assert.equal(loginOriginsSchema.safeParse(value).success, false, value);
+  }
 });

@@ -2,28 +2,27 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
 import { issueRequestSchema, revokeSchema, tokenSchema } from "./protocol.ts";
+import { loginOriginsSchema } from "./loginOrigins.ts";
 import { start } from "./server.ts";
 
 const help = `roy-caddy-auth ${metadata.version}
 
 roy-caddy-auth protects workspace websites served by Caddy on a RoyComputing computer host.
 
-  serve --origin https://app.roycomputing.com
+  serve --origins https://app.roycomputing.com
   issue-ticket --site HOST --workspace-id ROY_UNIQUE_ID [--path URL]
   revoke --site HOST
   revoke --workspace-id ROY_UNIQUE_ID
   revoke-all
 
+--origins accepts a space-separated list in one argument. Staging uses
+a leading * for preview or machine names and :* for any port.
 HOST is the website hostname, e.g. editor-2d6b5a9e0f3c.demo123.roycomputing.net.
 ROY_UNIQUE_ID is the last group of the workspace's Incus volatile.uuid
 (12 lowercase hexadecimal characters, e.g. 2d6b5a9e0f3c).
 --path accepts a relative or absolute URL on the site's HTTPS origin. Defaults to /.
 All commands accept --directory /run/roy-caddy-auth.
 Only issue-ticket writes a credential to stdout. Never log its output.`;
-
-const originSchema = z
-  .url({ protocol: /^https$/u })
-  .refine((value) => new URL(value).origin === value);
 
 async function send(directory: string, operation: string, data: unknown) {
   const response = await fetch(`http://localhost/${operation}`, {
@@ -57,7 +56,7 @@ async function main() {
     allowPositionals: true,
     options: {
       directory: { type: "string", default: "/run/roy-caddy-auth" },
-      origin: { type: "string" },
+      origins: { type: "string" },
       site: { type: "string" },
       "workspace-id": { type: "string" },
       path: { type: "string" },
@@ -66,8 +65,8 @@ async function main() {
   const { directory, ...options } = values;
   const [command] = z.tuple([z.string()]).parse(positionals);
   if (command === "serve") {
-    const { origin } = z.strictObject({ origin: originSchema }).parse(options);
-    start(directory, origin);
+    const { origins } = z.strictObject({ origins: loginOriginsSchema }).parse(options);
+    start(directory, origins);
     return;
   }
   if (command === "revoke-all" && Object.keys(options).length === 0) {

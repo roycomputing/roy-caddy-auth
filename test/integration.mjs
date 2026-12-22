@@ -64,7 +64,18 @@ test("standalone binary, permissions and Caddy request flow", async (t) => {
     execFileSync(bin, [...args, "--directory", dir], { encoding: "utf8" }).trim();
   const issue = (path = "/chat") =>
     run("issue-ticket", "--workspace-id", workspace, "--site", site, "--path", path);
-  await start(t, bin, ["serve", "--directory", dir, "--origin", origin], auth);
+  await start(
+    t,
+    bin,
+    [
+      "serve",
+      "--directory",
+      dir,
+      "--origins",
+      origin + " http://localhost:* https://*-dashboard.example.org:*",
+    ],
+    auth,
+  );
   assert.equal((await stat(auth)).mode & 0o777, 0o660);
   assert.equal((await stat(dir + "/control.sock")).mode & 0o777, 0o600);
   assert.equal((await send(auth, "/issue-ticket", {}, "{}")).code, 404);
@@ -132,16 +143,20 @@ http:// {
   );
   await start(t, "caddy", ["run", "--config", dir + "/Caddyfile"], proxy);
   t.after(() => rm(dir, { force: true, recursive: true }));
-  const login = (ticket) =>
+  const login = (ticket, from = origin) =>
     send(
       proxy,
       "/_roy/login",
-      { origin, "content-type": "application/x-www-form-urlencoded" },
+      { origin: from, "content-type": "application/x-www-form-urlencoded" },
       "ticket=" + ticket,
     );
   const denied = await send(proxy, "/");
   assert.equal(denied.code, 401);
   assert.equal(denied.headers["cache-control"], "no-store");
+  const previewTicket = issue();
+  assert.equal((await login(previewTicket, "https://nested.dev-dashboard.example.org")).code, 403);
+  assert.equal((await login(previewTicket, "https://dev-dashboard.example.org:8443")).code, 303);
+  assert.equal((await login(issue(), "http://localhost:5173")).code, 303);
   const ticket = issue("/project/my%20project/index.html?view=files#readme");
   const result = await login(ticket);
   assert.equal(result.code, 303);

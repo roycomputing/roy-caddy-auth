@@ -17,10 +17,11 @@ RuntimeDirectoryMode=0750
 # This lets Caddy check sessions without being able to issue tickets.
 UMask=0077
 
-# systemd reads LOGIN_ORIGIN from the host configuration. The service
-# checks the Origin of login requests against this exact dashboard origin.
+# systemd reads LOGIN_ORIGINS from the host configuration. The service
+# checks the Origin of login requests against this list of dashboard origins.
+# The braces keep the space-separated list together as one argument.
 EnvironmentFile=/etc/roy-caddy-auth/environment
-ExecStart=/usr/local/bin/roy-caddy-auth serve --origin ${LOGIN_ORIGIN}
+ExecStart=/usr/local/bin/roy-caddy-auth serve --origins ${LOGIN_ORIGINS}
 
 # systemd restarts the service after a failure. Tickets and sessions live
 # in memory, so a restart invalidates both.

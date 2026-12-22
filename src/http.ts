@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { allowsLogin, type LoginOrigins } from "./loginOrigins.ts";
 import {
   issueSchema,
   revokeSchema,
@@ -94,11 +95,11 @@ function allowedRequest(headers: Headers, site: string) {
   );
 }
 
-export function proxyApp(sessions: Sessions, loginOrigin: string) {
+export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins) {
   const router = app();
   router.post("/_roy/login", async (c) => {
     const site = target(c.req.raw.headers);
-    if (!site || c.req.header("Origin") !== loginOrigin) {
+    if (!site || !allowsLogin(loginOrigins, c.req.header("Origin"))) {
       return c.body(null, 403);
     }
     if (c.req.header("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded") {

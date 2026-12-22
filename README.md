@@ -46,11 +46,13 @@ Each website runs in an Incus container. [Caddy](https://caddyserver.com/) and a
 | [Caddy group drop-in](deploy/caddy-group.conf) | `/etc/systemd/system/caddy.service.d/roy-caddy-auth.conf` |
 | [Caddy snippet](deploy/roy-private.caddy) | `/etc/caddy/roy-private.caddy` |
 
-The service reads the exact HTTPS origin of the RoyComputing dashboard from `/etc/roy-caddy-auth/environment`. In production, the file contains the following setting.
+The service reads the allowed dashboard origins from `/etc/roy-caddy-auth/environment`. In production, the file contains the following setting.
 
 ```ini
-LOGIN_ORIGIN=https://app.roycomputing.com
+LOGIN_ORIGINS=https://app.roycomputing.com
 ```
+
+In staging, `LOGIN_ORIGINS` contains a space-separated list of dashboard origins. It includes local development servers, branch previews and Tailscale hosts. A leading `*` matches a nonempty name within the first DNS label, as in `https://*-dashboard.example.org:*`. The optional `:*` allows any port. HTTP is limited to `localhost` and `127.0.0.1`. These rules apply only to the login form. Each ticket and session remains bound to one website and workspace.
 
 The host's `/etc/caddy/Caddyfile` imports the authentication snippet before the individual website configurations. The sites share the host's wildcard TLS certificate.
 
@@ -87,7 +89,7 @@ roy-caddy-auth issue-ticket \
 
 The optional `--path` defaults to `/` and accepts up to 2,048 characters. Relative URLs resolve from the root of the website. Absolute URLs must have the same HTTPS origin, including the hostname and port. The service rejects embedded usernames and passwords. Query strings and fragments are supported. The destination is visible in the browser, so the dashboard sends the ticket separately.
 
-In this example, your browser navigates to `https://editor-2d6b5a9e0f3c.demo123.roycomputing.net/_roy/login` by submitting an HTML form using `POST` and `application/x-www-form-urlencoded`. The dashboard fills in the form's only field, a hidden field named `ticket`, just before submission. The service checks the browser's `Origin` header against `LOGIN_ORIGIN`. On success, it consumes the ticket and sets the host-only cookie `__Host-roy-session` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`. Your browser then follows the service's `303 See Other` redirect to `/project/123?view=files#readme`.
+In this example, your browser navigates to `https://editor-2d6b5a9e0f3c.demo123.roycomputing.net/_roy/login` by submitting an HTML form using `POST` and `application/x-www-form-urlencoded`. The dashboard fills in the form's only field, a hidden field named `ticket`, just before submission. The service checks the browser's `Origin` header against `LOGIN_ORIGINS`. On success, it consumes the ticket and sets the host-only cookie `__Host-roy-session` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`. Your browser then follows the service's `303 See Other` redirect to `/project/123?view=files#readme`.
 
 The service checks the website origin on requests such as form submissions and WebSocket upgrades. Cross-origin subresource requests identified by Fetch Metadata are denied. Ordinary top-level links and bookmarks work with an existing session. A missing or expired session returns 401 without a Basic Auth challenge.
 
@@ -126,6 +128,6 @@ node test/integration.mjs
 
 The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. The `--directory` option lets tests isolate their sockets from a running service. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
 
-The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.1.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
+The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.2.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries, the systemd unit, the Caddy drop-in and the Caddy snippet to GitHub Releases. Each release has its own versioned download URLs.
 
 When reporting a problem, use synthetic hostnames and redact credentials and request bodies. Keep sensitive security reports out of public issues.

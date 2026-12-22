@@ -1,9 +1,10 @@
 import { chmodSync, lstatSync } from "node:fs";
 import { serve } from "bun";
+import type { LoginOrigins } from "./loginOrigins.ts";
 import { controlApp, proxyApp } from "./http.ts";
 import { Sessions } from "./sessions.ts";
 
-export function start(directory: string, origin: string) {
+export function start(directory: string, origins: LoginOrigins) {
   // The directory is provisioned by systemd. Only the service can replace sockets.
   const info = lstatSync(directory);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0) {
@@ -13,7 +14,7 @@ export function start(directory: string, origin: string) {
   process.umask(0o077);
   const sessions = new Sessions();
   const control = controlApp(sessions);
-  const proxy = proxyApp(sessions, origin);
+  const proxy = proxyApp(sessions, origins);
   const options = { development: false, maxRequestBodySize: 4096 };
   const admin = serve({ ...options, unix: `${directory}/control.sock`, fetch: control.fetch });
   chmodSync(`${directory}/control.sock`, 0o600);
