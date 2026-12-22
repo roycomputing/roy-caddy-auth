@@ -1,0 +1,64 @@
+# This snippet is imported before reverse_proxy in each private website's
+# HTTPS block on the RoyComputing computer host. Its argument is the
+# workspace's roy_unique_id, the last group of its Incus volatile.uuid.
+# For example, the site block for editor-2d6b5a9e0f3c.demo123.roycomputing.net
+# contains the following line.
+#     import roy-private 2d6b5a9e0f3c
+#
+# route keeps the handlers in the order shown. header_up changes only
+# the request sent to that particular upstream. request_header changes
+# the original request that later handlers, including the app proxy, see.
+(roy-private) {
+	route {
+		# Only /_roy/login and /_roy/logout are reserved. The match is
+		# case-sensitive, so /_roy/Login and /_roy/login/help still reach
+		# the application after the usual session check.
+		#
+		# Caddy sends these two paths directly to the auth service so the
+		# browser can log in before it has a session. The response goes
+		# straight back to the browser to set or expire the session cookie.
+		#
+		# On both requests to the auth service, Caddy overwrites any
+		# client-supplied X-Roy-Workspace with the configured roy_unique_id
+		# and strips Authorization to keep application credentials private.
+		@royAuth path_regexp ^/_roy/(login|logout)$
+		reverse_proxy @royAuth unix//run/roy-caddy-auth/auth.sock {
+			header_up X-Roy-Workspace {args[0]}
+			header_up -Authorization
+		}
+
+		# X-Roy-Cookies carries the verifier's filtered cookie list. Caddy
+		# discards any client-supplied value before asking the verifier.
+		request_header -X-Roy-Cookies
+
+		# For every other request, forward_auth sends a separate GET to
+		# /verify with the original cookies. The application request body
+		# stays available for the app. X-Roy-Upgrade carries the original
+		# Upgrade value so the verifier can check the WebSocket origin.
+		#
+		# A non-2xx response goes back to the browser and stops processing.
+		# On success, copy_headers puts the verifier's X-Roy-Cookies response
+		# header on the original request. It contains only the app's cookies.
+		forward_auth unix//run/roy-caddy-auth/auth.sock {
+			uri /verify
+			header_up X-Roy-Workspace {args[0]}
+			header_up X-Roy-Upgrade {http.request.header.Upgrade}
+			header_up -Authorization
+			copy_headers X-Roy-Cookies
+		}
+
+		# Caddy replaces the browser's Cookie header with the filtered list
+		# and removes the temporary header. For example, if the browser sent a
+		# Roy session and theme=dark, the app receives only theme=dark.
+		request_header Cookie {http.request.header.X-Roy-Cookies}
+		request_header -X-Roy-Cookies
+
+		# defer waits until the application has supplied its response headers.
+		# Caddy blanks any Set-Cookie value that would overwrite the Roy
+		# session. Other cookies and the app's caching policy stay intact.
+		header {
+			Set-Cookie "(?i)^\s*__Host-roy-session\s*=.*" ""
+			defer
+		}
+	}
+}

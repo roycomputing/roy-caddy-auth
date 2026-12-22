@@ -1,0 +1,74 @@
+name: Check
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec oxfmt --check
+      - run: pnpm check
+      - run: pnpm test
+
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            target: bun-linux-x64-baseline
+            asset: roy-caddy-auth-linux-x64
+            arch: amd64
+            caddy_checksum: 5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
+          - runner: ubuntu-26.04-arm
+            target: bun-linux-arm64
+            asset: roy-caddy-auth-linux-arm64
+            arch: arm64
+            caddy_checksum: 5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Caddy for integration tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_${{ matrix.arch }}.tar.gz" -o caddy.tar.gz
+          echo "${{ matrix.caddy_checksum }}  caddy.tar.gz" | sha256sum --check
+          tar -xzf caddy.tar.gz caddy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build and test the standalone executable
+        env:
+          ROY_TEST_BIN: ./${{ matrix.asset }}
+        run: |
+          bun build --compile --target=${{ matrix.target }} --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile "$ROY_TEST_BIN"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "v$("$ROY_TEST_BIN" --version)" = "$GITHUB_REF_NAME"
+          fi
+          node test/integration.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error

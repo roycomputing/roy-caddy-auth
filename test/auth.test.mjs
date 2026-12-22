@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { proxyApp, controlApp } from "../src/http.ts";
+import { issueSchema } from "../src/protocol.ts";
+import { Sessions, sessionSeconds } from "../src/sessions.ts";
+
+const site = "editor.example.org";
+const workspace = "2d6b5a9e0f3c";
+const other = "0d6b5a9e0f3c";
+const origin = "https://app.example.com";
+const request = { site, workspace, path: "/project/123" };
+const target = issueSchema.parse(request);
+const cookieName = "__Host-roy-session";
+
+function fixture() {
+  const sessions = new Sessions();
+  const proxy = proxyApp(sessions, origin);
+  const control = controlApp(sessions);
+  const headers = { host: site, "X-Roy-Workspace": workspace };
+  const ticket = sessions.issue(target);
+  const login = (extra = {}, body = new URLSearchParams({ ticket })) =>
+    proxy.request("/_roy/login", {
+      method: "POST",
+      headers: { ...headers, origin, ...extra },
+      body,
+    });
+  const verify = (cookie, extra = {}) =>
+    proxy.request("/verify", {
+      headers: { ...headers, "X-Forwarded-Method": "GET", cookie, ...extra },
+    });
+  return { sessions, proxy, control, login, verify, ticket, headers };
+}
+
+test("login is a single-use, exact-origin POST bound to both site and workspace", async () => {
+  const { login, verify, proxy, ticket } = fixture();
+  assert.equal((await proxy.request("/_roy/login?ticket=" + ticket)).status, 404);
+  assert.equal((await login({ origin: "https://bad.example.com" })).status, 403);
+  assert.equal((await login({ host: "other.example.org" })).status, 403);
+  assert.equal((await login({ "X-Roy-Workspace": other })).status, 403);
+  assert.equal((await login({}, new URLSearchParams({ ticket, redirect: "/" }))).status, 400);
+  assert.equal((await login({}, "x".repeat(4097))).status, 413);
+  const results = await Promise.all([login(), login()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [303, 403]);
+  const result = results.find((r) => r.status === 303);
+  assert.equal(result.headers.get("location"), "https://editor.example.org/project/123");
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  const header = result.headers.get("set-cookie");
+  assert.match(
+    header,
+    /^__Host-roy-session=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=604800$/,
+  );
+  const cookie = header.split(";")[0];
+  assert.notEqual(cookie, cookieName + "=" + ticket);
+  assert.equal((await verify(cookie)).status, 204);
+  assert.equal((await verify(cookie, { host: "other.example.org" })).status, 401);
+  assert.equal((await verify(cookie, { "X-Roy-Workspace": other })).status, 401);
+  assert.equal((await verify(cookie + "; " + cookie)).status, 401);
+  assert.equal((await verify(cookieName + "=" + ticket)).status, 401);
+  assert.equal(
+    (await verify(cookie + "; theme=dark; a=b=c")).headers.get("X-Roy-Cookies"),
+    "theme=dark; a=b=c",
+  );
+});
+
+test("the control and Caddy sockets require a 12-digit lowercase hex roy_unique_id", async () => {
+  const { control, login, verify, sessions } = fixture();
+  const cookie = (await login({}, new URLSearchParams({ ticket: sessions.issue(target) }))).headers
+    .get("set-cookie")
+    .split(";")[0];
+  for (const invalid of [
+    "a3f8c2e1-7b4d-4e9a-8c1f-2d6b5a9e0f3c",
+    workspace.toUpperCase(),
+    workspace.slice(1),
+    workspace + "0",
+    "2d6b5a9e0f3g",
+    "blueberry",
+    "",
+  ]) {
+    const issue = await control.request("/issue-ticket", {
+      method: "POST",
+      body: JSON.stringify({ site, workspace: invalid }),
+    });
+    const revoke = await control.request("/revoke", {
+      method: "POST",
+      body: JSON.stringify({ workspace: invalid }),
+    });
+    assert.equal(issue.status, 400, invalid);
+    assert.equal(revoke.status, 400, invalid);
+    assert.equal((await login({ "X-Roy-Workspace": invalid })).status, 403, invalid);
+    assert.equal((await verify(cookie, { "X-Roy-Workspace": invalid })).status, 403, invalid);
+  }
+  assert.equal((await login()).status, 303);
+  assert.equal((await verify(cookie)).status, 204);
+});
+
+test("requests from sibling sites, unsafe methods and upgrades require origin checks", async () => {
+  const { verify, login } = fixture();
+  const cookie = (await login()).headers.get("set-cookie").split(";")[0];
+  for (const extra of [{ "X-Forwarded-Method": "POST" }, { "X-Roy-Upgrade": "websocket" }]) {
+    assert.equal((await verify(cookie, extra)).status, 403);
+    assert.equal(
+      (await verify(cookie, { ...extra, origin: "https://sibling.example.org" })).status,
+      403,
+    );
+    assert.equal((await verify(cookie, { ...extra, origin: "https://" + site })).status, 204);
+  }
+  assert.equal((await verify(cookie, { "Sec-Fetch-Site": "same-site" })).status, 403);
+  assert.equal(
+    (
+      await verify(cookie, {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+      })
+    ).status,
+    204,
+  );
+});
+
+test("logout invalidates the server session even if a browser retains the cookie", async () => {
+  const { login, verify, headers, proxy } = fixture();
+  const cookie = (await login()).headers.get("set-cookie").split(";")[0];
+  const logout = (origin) =>
+    proxy.request("/_roy/logout", { method: "POST", headers: { ...headers, cookie, origin } });
+  assert.equal((await logout(origin)).status, 403);
+  assert.equal((await verify(cookie)).status, 204);
+  const response = await logout("https://" + site);
+  assert.equal(response.status, 204);
+  assert.match(response.headers.get("set-cookie"), /Max-Age=0$/);
+  assert.equal((await verify(cookie)).status, 401);
+});
+
+test("server deadlines apply independently of cookie lifetime and cleanup", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { sessions, ticket } = fixture();
+  const session = sessions.redeem(sessions.issue(target), target).session;
+  t.mock.timers.tick(30_000);
+  assert.equal(sessions.redeem(ticket, target), null);
+  assert.equal(sessions.valid(session, target), true);
+  t.mock.timers.tick(sessionSeconds * 1000 - 30_000);
+  assert.equal(sessions.valid(session, target), false);
+  sessions.prune();
+  assert.equal(sessions.valid(session, target), false);
+});
+
+test("revocation removes outstanding tickets and active sessions only in scope", () => {
+  for (const scope of [{ site }, { workspace }, { all: true }]) {
+    const { sessions, ticket } = fixture();
+    const session = sessions.redeem(sessions.issue(target), target).session;
+    const sibling = issueSchema.parse({ site: "chat.example.org", workspace });
+    const siblingSession = sessions.redeem(sessions.issue(sibling), sibling).session;
+    const unrelated = issueSchema.parse({ site: "another.example.org", workspace: other });
+    const second = sessions.issue(unrelated);
+    sessions.revoke(scope);
+    assert.equal(sessions.redeem(ticket, target), null);
+    assert.equal(sessions.valid(session, target), false);
+    assert.equal(sessions.valid(siblingSession, sibling), Boolean(scope.site));
+    assert.equal(Boolean(sessions.redeem(second, unrelated)), !scope.all);
+  }
+});
+
+test("tickets preserve the resolved same-origin URL through login", async () => {
+  const { control, login } = fixture();
+  for (const [path, expected] of [
+    [undefined, "/"],
+    ["index.html", "/index.html"],
+    ["?view=files#readme", "/?view=files#readme"],
+    ["/#/settings", "/#/settings"],
+    ["/project/my%20project/a%2Fb", "/project/my%20project/a%2Fb"],
+    ["/文件/hello.txt", "/%E6%96%87%E4%BB%B6/hello.txt"],
+    ["https://EDITOR.example.org:443/a/../chat?x=1&x=2#last", "/chat?x=1&x=2#last"],
+    ["/a/..//other.example.org", "//other.example.org"],
+  ]) {
+    const issued = await control.request("/issue-ticket", {
+      method: "POST",
+      body: JSON.stringify({ site, workspace, path }),
+    });
+    assert.equal(issued.status, 200);
+    const result = await login({}, new URLSearchParams({ ticket: await issued.text() }));
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get("location"), "https://editor.example.org" + expected);
+  }
+});
+
+test("ticket issuance rejects external, invalid and credential-bearing destinations", async () => {
+  const { control } = fixture();
+  for (const path of [
+    "https://other.example.org/chat",
+    "https://editor.example.org.example.com",
+    "//other.example.org",
+    "/\\other.example.org",
+    "http://editor.example.org/",
+    "https://editor.example.org:8080/",
+    "https://user@editor.example.org/",
+    "https://user:password@editor.example.org/",
+    "blob:https://editor.example.org/id",
+    "javascript:void(0)",
+    "https://[",
+    "/" + "a".repeat(2048),
+  ]) {
+    const response = await control.request("/issue-ticket", {
+      method: "POST",
+      body: JSON.stringify({ site, workspace, path }),
+    });
+    assert.equal(response.status, 400, path);
+  }
+});
+
+test("control handlers are separate and validate scope", async () => {
+  const { control, proxy } = fixture();
+  const post = { method: "POST", body: JSON.stringify(request) };
+  assert.equal((await proxy.request("/issue-ticket", post)).status, 404);
+  assert.equal((await proxy.request("/revoke", post)).status, 404);
+  assert.equal((await control.request("/_roy/login", post)).status, 404);
+  assert.equal((await control.request("/issue-ticket", post)).status, 200);
+  assert.equal((await control.request("/revoke", { method: "POST", body: "{}" })).status, 400);
+});

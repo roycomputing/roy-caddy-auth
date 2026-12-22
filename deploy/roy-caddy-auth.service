@@ -1,0 +1,49 @@
+[Unit]
+Description=RoyComputing workspace website authentication for Caddy
+
+[Service]
+# One service account owns both Unix sockets on the RoyComputing computer
+# host. systemd creates /run/roy-caddy-auth for that account at startup
+# and removes it when the service stops. Caddy belongs to the service
+# group, so mode 0750 lets it list and traverse the directory. Only the
+# owner has write permission to create or replace sockets.
+User=roy-caddy-auth
+Group=roy-caddy-auth
+RuntimeDirectory=roy-caddy-auth
+RuntimeDirectoryMode=0750
+
+# New sockets start with owner-only access. The service then grants the
+# group access to auth.sock (0660) and keeps control.sock private (0600).
+# This lets Caddy check sessions without being able to issue tickets.
+UMask=0077
+
+# systemd reads LOGIN_ORIGIN from the host configuration. The service
+# checks the Origin of login requests against this exact dashboard origin.
+EnvironmentFile=/etc/roy-caddy-auth/environment
+ExecStart=/usr/local/bin/roy-caddy-auth serve --origin ${LOGIN_ORIGIN}
+
+# systemd restarts the service after a failure. Tickets and sessions live
+# in memory, so a restart invalidates both.
+Restart=on-failure
+
+# The service cannot gain privileges by executing another program.
+NoNewPrivileges=yes
+
+# ProtectSystem=strict makes the filesystem read-only for the service
+# with exceptions such as its writable RuntimeDirectory. Home directories
+# are hidden, /tmp and /var/tmp are private, and the service sees only
+# a minimal set of devices in /dev.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+# Caddy handles network traffic. The service only needs to create local
+# Unix sockets for Caddy and the host's ticket and revocation commands.
+RestrictAddressFamilies=AF_UNIX
+
+# An empty CapabilityBoundingSet drops all Linux capabilities.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
