@@ -39,7 +39,11 @@ export class Sessions {
     if (this.#sessions.size >= capacity) {
       this.prune();
       if (this.#sessions.size >= capacity) {
-        return null;
+        // Map iterates in creation order, even when a session was recently used.
+        const oldest = this.#sessions.keys().next();
+        if (!oldest.done) {
+          this.#sessions.delete(oldest.value);
+        }
       }
     }
     const session = token();

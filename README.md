@@ -19,7 +19,7 @@ The daemon listens on two Unix sockets. It has no TCP listener, database, extern
 | Launch ticket   | 30 seconds, single use | Website, workspace and destination URL |
 | Browser session | 7 days from login      | Website and workspace                  |
 
-The service limits each store to 4,096 entries and rejects new allocations at capacity. It checks expiry on access and periodically removes expired entries.
+Each computer host can hold up to 4,096 sessions and 4,096 outstanding tickets across all its workspaces. If the session store is still full after expired entries are removed, a new login replaces the oldest session. The affected browser can sign in again from the dashboard. When the ticket store is full, the service refuses to issue new tickets until space becomes available.
 
 ## RoyComputing workspace IDs and website addresses
 
@@ -128,6 +128,6 @@ node test/integration.mjs
 
 The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. The `--directory` option lets tests isolate their sockets from a running service. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
 
-The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.2.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries, the systemd unit, the Caddy drop-in and the Caddy snippet to GitHub Releases. Each release has its own versioned download URLs.
+The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.2.1` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
 
 When reporting a problem, use synthetic hostnames and redact credentials and request bodies. Keep sensitive security reports out of public issues.

@@ -144,6 +144,44 @@ test("server deadlines apply independently of cookie lifetime and cleanup", (t) 
   assert.equal(sessions.valid(session, target), false);
 });
 
+test("a full session store evicts the oldest login only after pruning expired sessions", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const sessions = new Sessions();
+  const login = () => sessions.redeem(sessions.issue(target), target).session;
+  const oldest = login();
+  const second = login();
+  t.mock.timers.tick(1000);
+  const third = login();
+  for (let i = 3; i < 4096; i++) login();
+
+  const ticket = sessions.issue(target);
+  assert.equal(sessions.redeem(ticket, { site, workspace: other }), null);
+  // Checking the oldest session does not move it to the back of the queue.
+  assert.equal(sessions.valid(oldest, target), true);
+  const newest = sessions.redeem(ticket, target);
+  assert.ok(newest);
+  assert.equal(sessions.valid(oldest, target), false);
+  assert.equal(sessions.valid(second, target), true);
+  assert.equal(sessions.valid(newest.session, target), true);
+
+  // The second session expires between ticket issuance and redemption.
+  t.mock.timers.tick(sessionSeconds * 1000 - 2000);
+  const pending = sessions.issue(target);
+  t.mock.timers.tick(1000);
+  assert.ok(sessions.redeem(pending, target));
+  assert.equal(sessions.valid(second, target), false);
+  assert.equal(sessions.valid(third, target), true);
+});
+
+test("a full ticket store still rejects new tickets and preserves outstanding ones", () => {
+  const sessions = new Sessions();
+  const first = sessions.issue(target);
+  for (let i = 1; i < 4096; i++) assert.ok(sessions.issue(target));
+  assert.equal(sessions.issue(target), null);
+  assert.ok(sessions.redeem(first, target));
+  assert.ok(sessions.issue(target));
+});
+
 test("revocation removes outstanding tickets and active sessions only in scope", () => {
   for (const scope of [{ site }, { workspace }, { all: true }]) {
     const { sessions, ticket } = fixture();

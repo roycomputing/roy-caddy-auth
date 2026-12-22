@@ -16,14 +16,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8.0.2
         with:
           pattern: roy-caddy-auth-linux-*
           path: release
           merge-multiple: true
-      - name: Publish binaries and host configuration
+      - name: Publish binaries
+        working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" release/roy-caddy-auth-linux-* deploy/roy-caddy-auth.service deploy/caddy-group.conf deploy/roy-private.caddy --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" roy-caddy-auth-linux-* --verify-tag --generate-notes
