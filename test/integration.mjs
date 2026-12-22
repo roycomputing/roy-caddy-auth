@@ -12,7 +12,15 @@ const origin = "https://app.roycomputing.com";
 const bin = process.env.ROY_TEST_BIN ?? "./dist/roy-caddy-auth";
 
 async function start(t, program, args, socket) {
-  const child = spawn(program, args, { stdio: ["ignore", "ignore", "inherit"] });
+  const child = spawn(program, args, {
+    env: {
+      ...process.env,
+      DASHBOARD_ORIGIN: origin,
+      ROYCOMPUTING_COMPUTER_ID: "comp_aB3dE5gH7jK",
+      ROYCOMPUTING_COMPUTER_DOMAIN: "demo123.roycomputing.net",
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
@@ -153,6 +161,20 @@ http:// {
   const denied = await send(proxy, "/");
   assert.equal(denied.code, 401);
   assert.equal(denied.headers["cache-control"], "no-store");
+  const navigation = { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+  const pagePath = "/project/123?name=a%26b&empty=&name=two";
+  const automatic = await send(proxy, pagePath, { ...navigation, "X-Forwarded-Uri": "/spoofed" });
+  assert.equal(automatic.code, 302);
+  assert.equal(
+    automatic.headers.location,
+    origin +
+      "/comp_aB3dE5gH7jK/workspaces/" +
+      workspace +
+      "/websites/editor?path=" +
+      encodeURIComponent(pagePath) +
+      "#",
+  );
+  assert.equal(automatic.headers["cache-control"], "no-store");
   const previewTicket = issue();
   assert.equal((await login(previewTicket, "https://nested.dev-dashboard.example.org")).code, 403);
   assert.equal((await login(previewTicket, "https://dev-dashboard.example.org:8443")).code, 303);

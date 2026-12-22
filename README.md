@@ -6,7 +6,7 @@ We publish this code so you can inspect what runs on your computer. The service 
 
 ## Opening a private workspace website
 
-When you open a protected website from your workspace dashboard, RoyComputing signs your browser in to the website. You can bookmark the resulting URL. Copying that URL gives someone else the address without granting them access.
+You can open a private website from your workspace dashboard or bookmark a page on the website. When you need to sign in, your browser takes you through RoyComputing and back to the requested page. Sharing the URL gives someone else the address without granting them access.
 
 1. RoyComputing verifies your access to the computer and identifies the workspace and website you selected. We then run `roy-caddy-auth issue-ticket` on your computer host over SSH. The command returns a one-time ticket valid only for that website's hostname, workspace ID and destination URL.
 2. The dashboard takes you to the website by automatically submitting a form in your browser. The form carries the one-time ticket to `/_roy/login` over HTTPS. The auth service accepts the ticket, sets a session cookie for that website and redirects your browser to the page you requested.
@@ -46,10 +46,11 @@ Each website runs in an Incus container. [Caddy](https://caddyserver.com/) and a
 | [Caddy group drop-in](deploy/caddy-group.conf) | `/etc/systemd/system/caddy.service.d/roy-caddy-auth.conf` |
 | [Caddy snippet](deploy/roy-private.caddy) | `/etc/caddy/roy-private.caddy` |
 
-The service reads the allowed dashboard origins from `/etc/roy-caddy-auth/environment`. In production, the file contains the following setting.
+The service reads the allowed dashboard origins from `/etc/roy-caddy-auth/environment`. In production, the file contains these settings.
 
 ```ini
 LOGIN_ORIGINS=https://app.roycomputing.com
+DASHBOARD_ORIGIN=https://app.roycomputing.com
 ```
 
 In staging, `LOGIN_ORIGINS` contains a space-separated list of dashboard origins. It includes local development servers, branch previews and Tailscale hosts. A leading `*` matches a nonempty name within the first DNS label, as in `https://*-dashboard.example.org:*`. The optional `:*` allows any port. HTTP is limited to `localhost` and `127.0.0.1`. These rules apply only to the login form. Each ticket and session remains bound to one website and workspace.
@@ -91,7 +92,9 @@ The optional `--path` defaults to `/` and accepts up to 2,048 characters. Relati
 
 In this example, your browser navigates to `https://editor-2d6b5a9e0f3c.demo123.roycomputing.net/_roy/login` by submitting an HTML form using `POST` and `application/x-www-form-urlencoded`. The dashboard fills in the form's only field, a hidden field named `ticket`, just before submission. The service checks the browser's `Origin` header against `LOGIN_ORIGINS`. On success, it consumes the ticket and sets the host-only cookie `__Host-roy-session` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`. Your browser then follows the service's `303 See Other` redirect to `/project/123?view=files#readme`.
 
-The service checks the website origin on requests such as form submissions and WebSocket upgrades. Cross-origin subresource requests identified by Fetch Metadata are denied. Ordinary top-level links and bookmarks work with an existing session. A missing or expired session returns 401 without a Basic Auth challenge.
+The service checks the website origin on requests such as form submissions and WebSocket upgrades. Cross-origin subresource requests identified by Fetch Metadata are denied. Ordinary top-level links and bookmarks work with an existing session. When a browser opens a page without a valid session, the service redirects it to the configured RoyComputing dashboard. The host supplies `ROYCOMPUTING_COMPUTER_ID` and `ROYCOMPUTING_COMPUTER_DOMAIN` through systemd. The service checks the hostname against that domain and the workspace’s `roy_unique_id` before extracting the website name. `DASHBOARD_ORIGIN` must be a single allowed login origin. The redirect carries the original path and query string through the dashboard and sign-in provider, so applications should keep credentials out of both. An explicit empty fragment prevents the browser from forwarding the original fragment.
+
+Only top-level GET document navigations with browser Fetch Metadata start automatic sign-in. Requests without a session from API clients, WebSockets and embedded pages receive 401 without a Basic Auth challenge when otherwise allowed. Origin checks reject forbidden requests with 403.
 
 ## Sign-out and revocation
 
@@ -128,6 +131,6 @@ node test/integration.mjs
 
 The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. The `--directory` option lets tests isolate their sockets from a running service. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
 
-The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.2.1` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
+The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.3.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
 
 When reporting a problem, use synthetic hostnames and redact credentials and request bodies. Keep sensitive security reports out of public issues.

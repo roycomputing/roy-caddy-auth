@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { dashboardRedirect, type Dashboard } from "./dashboard.ts";
 import { allowsLogin, type LoginOrigins } from "./loginOrigins.ts";
 import {
   issueSchema,
@@ -95,7 +96,7 @@ function allowedRequest(headers: Headers, site: string) {
   );
 }
 
-export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins) {
+export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboard: Dashboard) {
   const router = app();
   router.post("/_roy/login", async (c) => {
     const site = target(c.req.raw.headers);
@@ -139,6 +140,10 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins) {
     }
     const auth = cookies(c.req.header("Cookie"));
     if (!auth || !sessions.valid(auth.session, site)) {
+      const redirect = dashboardRedirect(c.req.raw.headers, site, dashboard);
+      if (redirect) {
+        return c.redirect(redirect, 302);
+      }
       return c.text(
         "Open this website from your RoyComputing workspace dashboard to sign in.",
         401,

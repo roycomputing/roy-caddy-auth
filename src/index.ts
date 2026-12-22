@@ -3,6 +3,7 @@ import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
 import { issueRequestSchema, revokeSchema, tokenSchema } from "./protocol.ts";
 import { loginOriginsSchema } from "./loginOrigins.ts";
+import { readDashboard } from "./dashboard.ts";
 import { start } from "./server.ts";
 
 const help = `roy-caddy-auth ${metadata.version}
@@ -15,6 +16,8 @@ roy-caddy-auth protects workspace websites served by Caddy on a RoyComputing com
   revoke --workspace-id ROY_UNIQUE_ID
   revoke-all
 
+serve reads ROYCOMPUTING_COMPUTER_ID, ROYCOMPUTING_COMPUTER_DOMAIN and
+DASHBOARD_ORIGIN from the host environment.
 --origins accepts a space-separated list in one argument. Staging uses
 a leading * for preview or machine names and :* for any port.
 HOST is the website hostname, e.g. editor-2d6b5a9e0f3c.demo123.roycomputing.net.
@@ -66,7 +69,7 @@ async function main() {
   const [command] = z.tuple([z.string()]).parse(positionals);
   if (command === "serve") {
     const { origins } = z.strictObject({ origins: loginOriginsSchema }).parse(options);
-    start(directory, origins);
+    start(directory, origins, readDashboard(process.env, origins));
     return;
   }
   if (command === "revoke-all" && Object.keys(options).length === 0) {

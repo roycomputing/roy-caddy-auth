@@ -3,6 +3,7 @@ import test from "node:test";
 import { proxyApp, controlApp } from "../src/http.ts";
 import { loginOriginsSchema } from "../src/loginOrigins.ts";
 import { issueSchema } from "../src/protocol.ts";
+import { readDashboard } from "../src/dashboard.ts";
 import { Sessions, sessionSeconds } from "../src/sessions.ts";
 
 const site = "editor.example.org";
@@ -15,7 +16,11 @@ const cookieName = "__Host-roy-session";
 
 function fixture(origins = origin) {
   const sessions = new Sessions();
-  const proxy = proxyApp(sessions, loginOriginsSchema.parse(origins));
+  const proxy = proxyApp(sessions, loginOriginsSchema.parse(origins), {
+    origin,
+    computerId: "comp_aB3dE5gH7jK",
+    domain: "demo123.test.roycomputing.net",
+  });
   const control = controlApp(sessions);
   const headers = { host: site, "X-Roy-Workspace": workspace };
   const ticket = sessions.issue(target);
@@ -322,5 +327,53 @@ test("exact dashboard origins include the port and malformed settings fail at st
     "file:///tmp",
   ]) {
     assert.equal(loginOriginsSchema.safeParse(value).success, false, value);
+  }
+});
+
+test("only unauthenticated document navigations on the configured computer redirect", async () => {
+  const { verify } = fixture();
+  const headers = {
+    host: "my-editor-" + workspace + ".demo123.test.roycomputing.net",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+    "X-Forwarded-Uri": "/?session=a%2Bb&filter=x+y",
+  };
+  const result = await verify("", headers);
+  assert.equal(result.status, 302);
+  const location = new URL(result.headers.get("location"));
+  assert.equal(location.origin, origin);
+  assert.equal(
+    location.pathname,
+    "/comp_aB3dE5gH7jK/workspaces/" + workspace + "/websites/my-editor",
+  );
+  assert.equal(location.searchParams.get("path"), headers["X-Forwarded-Uri"]);
+  assert.ok(location.href.endsWith("#"));
+  for (const change of [
+    { host: "other.example.org" },
+    { "X-Roy-Workspace": other },
+    { "Sec-Fetch-Mode": "cors" },
+    { "Sec-Fetch-Dest": "iframe" },
+    { "X-Forwarded-Method": "POST", Origin: "https://" + headers.host },
+    { "X-Roy-Upgrade": "websocket", Origin: "https://" + headers.host },
+    { "X-Forwarded-Uri": "//other.example.org" },
+    { "X-Forwarded-Uri": "//user@" + headers.host },
+    { "X-Forwarded-Uri": "/#fragment" },
+    { "X-Forwarded-Uri": "/" + "a".repeat(2048) },
+  ]) {
+    assert.equal((await verify("", { ...headers, ...change })).status, 401);
+  }
+  assert.equal((await verify("", { ...headers, Origin: "https://other.example.org" })).status, 403);
+});
+
+test("the configured dashboard is a concrete allowed origin", () => {
+  const env = {
+    ROYCOMPUTING_COMPUTER_ID: "comp_aB3dE5gH7jK",
+    ROYCOMPUTING_COMPUTER_DOMAIN: "demo123.test.roycomputing.net",
+    DASHBOARD_ORIGIN: origin,
+  };
+  const origins = loginOriginsSchema.parse("https://*.example.com:*");
+  assert.equal(readDashboard(env, origins).origin, origin);
+  for (const value of ["https://other.test", "https://*.example.com", origin + "/foo", undefined]) {
+    assert.throws(() => readDashboard({ ...env, DASHBOARD_ORIGIN: value }, origins));
   }
 });
