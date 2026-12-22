@@ -9,6 +9,7 @@ import {
   royUniqueIdSchema,
   siteSchema,
   tokenSchema,
+  type Site,
 } from "./protocol.ts";
 import { sessionSeconds, type Sessions } from "./sessions.ts";
 
@@ -46,13 +47,19 @@ export function controlApp(sessions: Sessions) {
 }
 
 const cookieName = "__Host-roy-session";
-function cookie(value: string, seconds: number) {
-  return `${cookieName}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${seconds}`;
+const embeddedCookieName = "__Host-roy-embedded-session";
+
+function cookie(value: string, seconds: number, embedded: boolean) {
+  const name = embedded ? embeddedCookieName : cookieName;
+  const policy = embedded ? "SameSite=None; Partitioned" : "SameSite=Lax";
+  return `${name}=${value}; Path=/; Secure; HttpOnly; ${policy}; Max-Age=${seconds}`;
 }
 
+// Never send either credential to a workspace, even if both arrive together.
 function cookies(header: string | undefined) {
   const others: string[] = [];
   let session: string | undefined;
+  let embedded: string | undefined;
   for (const part of header?.split(";") ?? []) {
     const pair = part.trim();
     if (pair.startsWith(`${cookieName}=`)) {
@@ -60,13 +67,20 @@ function cookies(header: string | undefined) {
         return null;
       }
       session = pair.slice(cookieName.length + 1);
+    } else if (pair.startsWith(`${embeddedCookieName}=`)) {
+      if (embedded !== undefined) {
+        return null;
+      }
+      embedded = pair.slice(embeddedCookieName.length + 1);
     } else {
       others.push(pair);
     }
   }
-  return session && tokenSchema.safeParse(session).success
-    ? { session, others: others.join("; ") }
-    : null;
+  return { session, embedded, others: others.join("; ") };
+}
+
+function isDesktop(site: Site, dashboard: Dashboard) {
+  return site.site === `desktop-${site.workspace}.${dashboard.domain}`;
 }
 
 const targetSchema = z.object({ site: siteSchema, workspace: royUniqueIdSchema });
@@ -78,7 +92,7 @@ function target(headers: Headers) {
 }
 
 // A sibling website may be same-site without being same-origin.
-function allowedRequest(headers: Headers, site: string) {
+function allowedRequest(headers: Headers, site: string, desktop: boolean) {
   const method = headers.get("X-Forwarded-Method");
   if (!method) {
     return false;
@@ -86,6 +100,10 @@ function allowedRequest(headers: Headers, site: string) {
   const origin = headers.get("Origin");
   if (origin !== null || headers.get("X-Roy-Upgrade") || (method !== "GET" && method !== "HEAD")) {
     return origin === `https://${site}`;
+  }
+  // Only desktop allows cross-site frames. Its Caddy site limits frame ancestors.
+  if (desktop && headers.get("Sec-Fetch-Dest") === "iframe") {
+    return method === "GET" && headers.get("Sec-Fetch-Mode") === "navigate";
   }
   const source = headers.get("Sec-Fetch-Site");
   return (
@@ -111,14 +129,21 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboa
     if (form.size !== 1 || !ticket.success) {
       return c.body(null, 400);
     }
-    const login = sessions.redeem(ticket.data, site);
+    const embedded = c.req.header("Sec-Fetch-Dest") === "iframe";
+    if (
+      embedded &&
+      (!isDesktop(site, dashboard) || c.req.header("Sec-Fetch-Mode") !== "navigate")
+    ) {
+      return c.body(null, 403);
+    }
+    const login = sessions.redeem(ticket.data, site, embedded);
     if (!login) {
       return c.text(
         "Invalid or expired ticket. Reopen this website from your RoyComputing workspace dashboard.",
         403,
       );
     }
-    c.header("Set-Cookie", cookie(login.session, sessionSeconds));
+    c.header("Set-Cookie", cookie(login.session, sessionSeconds, embedded));
     return c.redirect(login.destination, 303);
   });
   router.post("/_roy/logout", (c) => {
@@ -127,19 +152,41 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboa
       return c.body(null, 403);
     }
     const auth = cookies(c.req.header("Cookie"));
-    if (auth) {
+    if (auth?.session) {
       sessions.logout(auth.session, site);
     }
-    c.header("Set-Cookie", cookie("", 0));
+    c.header("Set-Cookie", cookie("", 0, false));
+    if (isDesktop(site, dashboard)) {
+      if (auth?.embedded) {
+        sessions.logout(auth.embedded, site, true);
+      }
+      c.header("Set-Cookie", cookie("", 0, true), { append: true });
+    }
     return c.body(null, 204);
   });
   router.get("/verify", (c) => {
     const site = target(c.req.raw.headers);
-    if (!site || !allowedRequest(c.req.raw.headers, site.site)) {
+    if (!site) {
+      return c.body(null, 403);
+    }
+    const desktop = isDesktop(site, dashboard);
+    if (!allowedRequest(c.req.raw.headers, site.site, desktop)) {
       return c.body(null, 403);
     }
     const auth = cookies(c.req.header("Cookie"));
-    if (!auth || !sessions.valid(auth.session, site)) {
+    const destination = c.req.header("Sec-Fetch-Dest");
+    // The viewer's own assets and WebSocket can use either kind of session.
+    // The initial navigation must use the cookie for its browsing context.
+    const standalone =
+      (!desktop || destination !== "iframe") &&
+      auth?.session !== undefined &&
+      sessions.valid(auth.session, site);
+    const embedded =
+      desktop &&
+      destination !== "document" &&
+      auth?.embedded !== undefined &&
+      sessions.valid(auth.embedded, site, true);
+    if (!auth || !(standalone || embedded)) {
       const redirect = dashboardRedirect(c.req.raw.headers, site, dashboard);
       if (redirect) {
         return c.redirect(redirect, 302);

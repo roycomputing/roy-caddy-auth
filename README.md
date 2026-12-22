@@ -10,7 +10,7 @@ You can open a private website from your workspace dashboard or bookmark a page 
 
 1. RoyComputing verifies your access to the computer and identifies the workspace and website you selected. We then run `roy-caddy-auth issue-ticket` on your computer host over SSH. The command returns a one-time ticket valid only for that website's hostname, workspace ID and destination URL.
 2. The dashboard takes you to the website by automatically submitting a form in your browser. The form carries the one-time ticket to `/_roy/login` over HTTPS. The auth service accepts the ticket, sets a session cookie for that website and redirects your browser to the page you requested.
-3. For each subsequent request, Caddy checks the session locally using [forward_auth](https://caddyserver.com/docs/caddyfile/directives/forward_auth). After a successful check, Caddy forwards the request to the application in the workspace. The [Caddy snippet](deploy/roy-private.caddy) passes the application's cookies through while keeping the Roy session cookie out of the workspace.
+3. For each subsequent request, Caddy checks the session locally using [forward_auth](https://caddyserver.com/docs/caddyfile/directives/forward_auth). After a successful check, Caddy forwards the request to the application in the workspace. The [Caddy snippet](deploy/roy-private.caddy) passes the application's cookies through while keeping Roy session cookies out of the workspace.
 
 The daemon listens on two Unix sockets. It has no TCP listener, database, external authentication calls or telemetry. Tickets and sessions are independent random 32-byte values held in memory. A restart invalidates both. The service does not collect usernames or passwords.
 
@@ -96,9 +96,17 @@ The service checks the website origin on requests such as form submissions and W
 
 Only top-level GET document navigations with browser Fetch Metadata start automatic sign-in. Requests without a session from API clients, WebSockets and embedded pages receive 401 without a Basic Auth challenge when otherwise allowed. Origin checks reject forbidden requests with 403.
 
+## Opening the workspace desktop
+
+When you select Desktop, the signed-in dashboard requests a ticket for `desktop-<roy_unique_id>.<computer-domain>`. Your browser submits the ticket directly into the desktop iframe. Only this hostname accepts an iframe login, and the same dashboard origin and ticket checks apply. The desktop’s Caddy configuration limits which pages can frame it.
+
+The iframe gets a separate `__Host-roy-embedded-session` cookie with `Secure`, `HttpOnly`, `Path=/`, `SameSite=None` and [`Partitioned`](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Third-party_cookies/Partitioned_cookies). Browsers that support partitioning keep this cookie under the dashboard’s top-level site. If your browser blocks embedded sessions, “Open desktop in a new tab” uses the regular website sign-in flow.
+
+Caddy checks the session for the viewer and its WebSocket connection. It removes both Roy cookies and supplies the workspace’s KasmVNC password only on requests to KasmVNC. The host stores that credential in the desktop site file, readable by root and the Caddy group. The password stays out of the browser and the dashboard.
+
 ## Sign-out and revocation
 
-A same-origin `POST /_roy/logout` invalidates the current browser session and expires its cookie. Signing out of RoyComputing alone leaves website sessions active. The host supports three scopes for revoking outstanding tickets and sessions. The examples below cover a single website, every website in a workspace and the entire computer, respectively.
+A same-origin `POST /_roy/logout` invalidates the sessions whose cookies the browser sends and expires those cookies. The browser can hold separate desktop sessions in different partitions. Signing out of RoyComputing alone leaves website sessions active. The host supports three scopes for revoking outstanding tickets and sessions. The examples below cover a single website, every website in a workspace and the entire computer, respectively.
 
 ```sh
 roy-caddy-auth revoke --site editor-2d6b5a9e0f3c.demo123.roycomputing.net
@@ -131,6 +139,6 @@ node test/integration.mjs
 
 The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. The `--directory` option lets tests isolate their sockets from a running service. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
 
-The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.3.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
+The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.4.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
 
 When reporting a problem, use synthetic hostnames and redact credentials and request bodies. Keep sensitive security reports out of public issues.

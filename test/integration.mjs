@@ -103,6 +103,7 @@ test("standalone binary, permissions and Caddy request flow", async (t) => {
     res.setHeader("Set-Cookie", [
       "theme=dark; Path=/",
       "__Host-roy-session=invalid; Secure; Path=/",
+      "__Host-roy-embedded-session=invalid; Secure; Path=/",
     ]);
     if (req.url === "/app.js") {
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
@@ -175,6 +176,42 @@ http:// {
       "#",
   );
   assert.equal(automatic.headers["cache-control"], "no-store");
+  const desktop = `desktop-${workspace}.demo123.roycomputing.net`;
+  const frame = {
+    ...navigation,
+    host: desktop,
+    "Sec-Fetch-Dest": "iframe",
+    "Sec-Fetch-Site": "cross-site",
+  };
+  assert.equal((await send(proxy, "/", frame)).code, 401);
+  const viewerTicket = run("issue-ticket", "--workspace-id", workspace, "--site", desktop);
+  const viewer = await send(
+    proxy,
+    "/_roy/login",
+    {
+      ...frame,
+      origin,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    "ticket=" + viewerTicket,
+  );
+  assert.equal(viewer.code, 303);
+  const viewerCookie = viewer.headers["set-cookie"][0].split(";")[0];
+  const loaded = await send(proxy, "/", { ...frame, cookie: viewerCookie });
+  assert.equal(loaded.code, 200);
+  assert.equal(JSON.parse(loaded.text).cookies, "");
+  assert.deepEqual(loaded.headers["set-cookie"].filter(Boolean), ["theme=dark; Path=/"]);
+  const upgrade = {
+    host: desktop,
+    cookie: viewerCookie,
+    connection: "Upgrade",
+    upgrade: "websocket",
+  };
+  assert.equal((await send(proxy, "/websockify", { ...upgrade, origin })).code, 403);
+  assert.equal(
+    (await send(proxy, "/websockify", { ...upgrade, origin: "https://" + desktop })).code,
+    101,
+  );
   const previewTicket = issue();
   assert.equal((await login(previewTicket, "https://nested.dev-dashboard.example.org")).code, 403);
   assert.equal((await login(previewTicket, "https://dev-dashboard.example.org:8443")).code, 303);
@@ -240,6 +277,7 @@ http:// {
   assert.equal(JSON.parse(post.text).bytes, 8192);
   const pending = issue();
   run("revoke", "--workspace-id", workspace);
+  assert.equal((await send(proxy, "/", { ...frame, cookie: viewerCookie })).code, 401);
   assert.equal((await send(proxy, "/app.js", conditional)).code, 401);
   assert.equal((await send(proxy, "/chat", { cookie })).code, 401);
   assert.equal((await login(pending)).code, 403);

@@ -16,7 +16,7 @@
 		#
 		# Caddy sends these two paths directly to the auth service so the
 		# browser can log in before it has a session. The response goes
-		# straight back to the browser to set or expire the session cookie.
+		# straight back to the browser to set or expire session cookies.
 		#
 		# On both requests to the auth service, Caddy overwrites any
 		# client-supplied X-Roy-Workspace with the configured roy_unique_id
@@ -49,15 +49,16 @@
 
 		# Caddy replaces the browser's Cookie header with the filtered list
 		# and removes the temporary header. For example, if the browser sent a
-		# Roy session and theme=dark, the app receives only theme=dark.
+		# regular or embedded Roy session and theme=dark, the app receives
+		# only theme=dark.
 		request_header Cookie {http.request.header.X-Roy-Cookies}
 		request_header -X-Roy-Cookies
 
 		# defer waits until the application has supplied its response headers.
-		# Caddy blanks any Set-Cookie value that would overwrite the Roy
-		# session. Other cookies and the app's caching policy stay intact.
+		# Caddy blanks any Set-Cookie value that would overwrite either
+		# Roy session cookie. Other cookies and the app's caching policy stay intact.
 		header {
-			Set-Cookie "(?i)^\s*__Host-roy-session\s*=.*" ""
+			Set-Cookie "(?i)^\s*__Host-roy-(?:embedded-)?session\s*=.*" ""
 			defer
 		}
 	}

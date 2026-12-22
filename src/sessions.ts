@@ -17,7 +17,7 @@ function token() {
 
 export class Sessions {
   readonly #tickets = new Map<string, Entry & Launch>();
-  readonly #sessions = new Map<string, Entry>();
+  readonly #sessions = new Map<string, Entry & { embedded: boolean }>();
 
   issue(launch: Launch) {
     this.prune();
@@ -30,7 +30,7 @@ export class Sessions {
   }
 
   // Check and consume synchronously. Two simultaneous POSTs cannot both win.
-  redeem(ticket: string, target: Site) {
+  redeem(ticket: string, target: Site, embedded = false) {
     const launch = this.#tickets.get(ticket);
     if (!launch || !matches(launch, target) || launch.expiresAt <= Date.now()) {
       return null;
@@ -47,17 +47,21 @@ export class Sessions {
       }
     }
     const session = token();
-    this.#sessions.set(session, { ...target, expiresAt: Date.now() + sessionSeconds * 1000 });
+    this.#sessions.set(session, {
+      ...target,
+      embedded,
+      expiresAt: Date.now() + sessionSeconds * 1000,
+    });
     return { session, destination: launch.destination };
   }
 
-  valid(session: string, target: Site) {
+  valid(session: string, target: Site, embedded = false) {
     const entry = this.#sessions.get(session);
-    return entry !== undefined && matches(entry, target) && entry.expiresAt > Date.now();
+    return entry?.embedded === embedded && matches(entry, target) && entry.expiresAt > Date.now();
   }
 
-  logout(session: string, target: Site) {
-    if (this.valid(session, target)) {
+  logout(session: string, target: Site, embedded = false) {
+    if (this.valid(session, target, embedded)) {
       this.#sessions.delete(session);
     }
   }

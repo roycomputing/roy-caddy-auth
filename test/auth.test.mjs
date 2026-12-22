@@ -68,6 +68,65 @@ test("login is a single-use, exact-origin POST bound to both site and workspace"
   );
 });
 
+test("only the computer's desktop accepts iframe logins from the dashboard", async () => {
+  const { sessions, login } = fixture();
+  const iframe = { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" };
+  assert.equal((await login(iframe)).status, 403);
+  assert.equal((await login()).status, 303);
+  for (const host of [
+    `desktop-${workspace}.demo123.roycomputing.net`,
+    `desktop-${other}.demo123.test.roycomputing.net`,
+    `desktop-editor-${workspace}.demo123.test.roycomputing.net`,
+  ]) {
+    const ticket = sessions.issue(issueSchema.parse({ site: host, workspace }));
+    assert.equal((await login({ host, ...iframe }, new URLSearchParams({ ticket }))).status, 403);
+  }
+});
+
+test("desktop sessions are separate for the dashboard iframe and a standalone tab", async () => {
+  const { sessions, proxy, headers, login, verify } = fixture();
+  const host = `desktop-${workspace}.demo123.test.roycomputing.net`;
+  const desktop = issueSchema.parse({ site: host, workspace, path: "/?resize=scale" });
+  const iframe = {
+    host,
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "iframe",
+    "Sec-Fetch-Site": "cross-site",
+  };
+  const page = { ...iframe, "Sec-Fetch-Dest": "document" };
+  const form = new URLSearchParams({ ticket: sessions.issue(desktop) });
+  assert.equal((await login({ ...iframe, origin: "https://other.example.org" }, form)).status, 403);
+  assert.equal((await login({ ...iframe, "Sec-Fetch-Mode": "cors" }, form)).status, 403);
+  const response = await login(iframe, form);
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("location"), `https://${host}/?resize=scale`);
+  const header = response.headers.get("set-cookie");
+  assert.match(
+    header,
+    /^__Host-roy-embedded-session=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=604800$/,
+  );
+  const embedded = header.split(";")[0];
+  const tab = await login(page, new URLSearchParams({ ticket: sessions.issue(desktop) }));
+  const regular = tab.headers.get("set-cookie").split(";")[0];
+  assert.equal((await verify(regular, page)).status, 204);
+  assert.equal((await verify(regular, iframe)).status, 401);
+  assert.equal((await verify(embedded, iframe)).status, 204);
+  assert.equal((await verify(embedded, page)).status, 401);
+  assert.equal((await verify(embedded.replace("embedded-", ""), page)).status, 401);
+  assert.equal((await verify(embedded + "; " + embedded, iframe)).status, 401);
+  assert.equal((await verify(embedded, { ...iframe, "Sec-Fetch-Mode": "cors" })).status, 403);
+  const cookie = regular + "; " + embedded + "; theme=dark";
+  assert.equal((await verify(cookie, iframe)).headers.get("X-Roy-Cookies"), "theme=dark");
+  const logout = await proxy.request("/_roy/logout", {
+    method: "POST",
+    headers: { ...headers, host, cookie, origin: "https://" + host },
+  });
+  assert.equal(logout.status, 204);
+  assert.equal(logout.headers.getSetCookie().length, 2);
+  assert.equal((await verify(embedded, iframe)).status, 401);
+  assert.equal((await verify(regular, page)).status, 401);
+});
+
 test("the control and Caddy sockets require a 12-digit lowercase hex roy_unique_id", async () => {
   const { control, login, verify, sessions } = fixture();
   const cookie = (await login({}, new URLSearchParams({ ticket: sessions.issue(target) }))).headers
