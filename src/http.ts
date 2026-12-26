@@ -9,7 +9,6 @@ import {
   royUniqueIdSchema,
   siteSchema,
   tokenSchema,
-  type Site,
 } from "./protocol.ts";
 import { sessionSeconds, type Sessions } from "./sessions.ts";
 
@@ -79,10 +78,6 @@ function cookies(header: string | undefined) {
   return { session, embedded, others: others.join("; ") };
 }
 
-function isDesktop(site: Site, dashboard: Dashboard) {
-  return site.site === `desktop-${site.workspace}.${dashboard.domain}`;
-}
-
 const targetSchema = z.object({ site: siteSchema, workspace: royUniqueIdSchema });
 function target(headers: Headers) {
   return targetSchema.safeParse({
@@ -92,7 +87,7 @@ function target(headers: Headers) {
 }
 
 // A sibling website may be same-site without being same-origin.
-function allowedRequest(headers: Headers, site: string, desktop: boolean) {
+function allowedRequest(headers: Headers, site: string) {
   const method = headers.get("X-Forwarded-Method");
   if (!method) {
     return false;
@@ -101,8 +96,8 @@ function allowedRequest(headers: Headers, site: string, desktop: boolean) {
   if (origin !== null || headers.get("X-Roy-Upgrade") || (method !== "GET" && method !== "HEAD")) {
     return origin === `https://${site}`;
   }
-  // Only desktop allows cross-site frames. Its Caddy site limits frame ancestors.
-  if (desktop && headers.get("Sec-Fetch-Dest") === "iframe") {
+  // Caddy limits frame ancestors to the website itself and the dashboard.
+  if (headers.get("Sec-Fetch-Dest") === "iframe") {
     return method === "GET" && headers.get("Sec-Fetch-Mode") === "navigate";
   }
   const source = headers.get("Sec-Fetch-Site");
@@ -130,10 +125,7 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboa
       return c.body(null, 400);
     }
     const embedded = c.req.header("Sec-Fetch-Dest") === "iframe";
-    if (
-      embedded &&
-      (!isDesktop(site, dashboard) || c.req.header("Sec-Fetch-Mode") !== "navigate")
-    ) {
+    if (embedded && c.req.header("Sec-Fetch-Mode") !== "navigate") {
       return c.body(null, 403);
     }
     const login = sessions.redeem(ticket.data, site, embedded);
@@ -156,12 +148,10 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboa
       sessions.logout(auth.session, site);
     }
     c.header("Set-Cookie", cookie("", 0, false));
-    if (isDesktop(site, dashboard)) {
-      if (auth?.embedded) {
-        sessions.logout(auth.embedded, site, true);
-      }
-      c.header("Set-Cookie", cookie("", 0, true), { append: true });
+    if (auth?.embedded) {
+      sessions.logout(auth.embedded, site, true);
     }
+    c.header("Set-Cookie", cookie("", 0, true), { append: true });
     return c.body(null, 204);
   });
   router.get("/verify", (c) => {
@@ -169,20 +159,18 @@ export function proxyApp(sessions: Sessions, loginOrigins: LoginOrigins, dashboa
     if (!site) {
       return c.body(null, 403);
     }
-    const desktop = isDesktop(site, dashboard);
-    if (!allowedRequest(c.req.raw.headers, site.site, desktop)) {
+    if (!allowedRequest(c.req.raw.headers, site.site)) {
       return c.body(null, 403);
     }
     const auth = cookies(c.req.header("Cookie"));
     const destination = c.req.header("Sec-Fetch-Dest");
-    // The viewer's own assets and WebSocket can use either kind of session.
-    // The initial navigation must use the cookie for its browsing context.
+    // A site may embed its own pages. A dashboard iframe needs its
+    // separate partitioned session, even when a tab is already signed in.
     const standalone =
-      (!desktop || destination !== "iframe") &&
+      (destination !== "iframe" || c.req.header("Sec-Fetch-Site") === "same-origin") &&
       auth?.session !== undefined &&
       sessions.valid(auth.session, site);
     const embedded =
-      desktop &&
       destination !== "document" &&
       auth?.embedded !== undefined &&
       sessions.valid(auth.embedded, site, true);

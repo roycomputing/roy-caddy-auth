@@ -53,7 +53,7 @@ LOGIN_ORIGINS=https://app.roycomputing.com
 DASHBOARD_ORIGIN=https://app.roycomputing.com
 ```
 
-In staging, `LOGIN_ORIGINS` contains a space-separated list of dashboard origins. It includes local development servers, branch previews and Tailscale hosts. A leading `*` matches a nonempty name within the first DNS label, as in `https://*-dashboard.example.org:*`. The optional `:*` allows any port. HTTP is limited to `localhost` and `127.0.0.1`. These rules apply only to the login form. Each ticket and session remains bound to one website and workspace.
+In staging, `LOGIN_ORIGINS` contains a space-separated list of dashboard origins. It includes local development servers, branch previews and Tailscale hosts. A leading `*` matches a nonempty name within the first DNS label, as in `https://*-dashboard.example.org:*`. The optional `:*` allows any port. HTTP is limited to `localhost` and `127.0.0.1`. The service checks the origin of each login form against these patterns. Each ticket and session remains bound to one website and workspace.
 
 The host's `/etc/caddy/Caddyfile` imports the authentication snippet before the individual website configurations. The sites share the host's wildcard TLS certificate.
 
@@ -62,7 +62,7 @@ import /etc/caddy/roy-private.caddy
 import roycomputing.d/*.caddy
 ```
 
-In the editor example, the RoySkill writes `/etc/caddy/roycomputing.d/editor-2d6b5a9e0f3c.caddy` on the host. Caddy serves the website over HTTPS on port 443 and reaches the editor on port 8080 using the workspace's Incus DNS name.
+In the editor example, the RoySkill writes `/etc/caddy/roycomputing.d/editor-2d6b5a9e0f3c.private.caddy` on the host. RoyComputing checks for this private site file before requesting a ticket. Caddy serves the website over HTTPS on port 443 and reaches the editor on port 8080 using the workspace's Incus DNS name.
 
 ```caddyfile
 editor-2d6b5a9e0f3c.demo123.roycomputing.net {
@@ -92,21 +92,25 @@ The optional `--path` defaults to `/` and accepts up to 2,048 characters. Relati
 
 In this example, your browser navigates to `https://editor-2d6b5a9e0f3c.demo123.roycomputing.net/_roy/login` by submitting an HTML form using `POST` and `application/x-www-form-urlencoded`. The dashboard fills in the form's only field, a hidden field named `ticket`, just before submission. The service checks the browser's `Origin` header against `LOGIN_ORIGINS`. On success, it consumes the ticket and sets the host-only cookie `__Host-roy-session` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`. Your browser then follows the service's `303 See Other` redirect to `/project/123?view=files#readme`.
 
-The service checks the website origin on requests such as form submissions and WebSocket upgrades. Cross-origin subresource requests identified by Fetch Metadata are denied. Ordinary top-level links and bookmarks work with an existing session. When a browser opens a page without a valid session, the service redirects it to the configured RoyComputing dashboard. The host supplies `ROYCOMPUTING_COMPUTER_ID` and `ROYCOMPUTING_COMPUTER_DOMAIN` through systemd. The service checks the hostname against that domain and the workspace’s `roy_unique_id` before extracting the website name. `DASHBOARD_ORIGIN` must be a single allowed login origin. The redirect carries the original path and query string through the dashboard and sign-in provider, so applications should keep credentials out of both. An explicit empty fragment prevents the browser from forwarding the original fragment.
+The service checks the website origin on requests such as form submissions and WebSocket upgrades. Ordinary top-level links and bookmarks work with an existing session. When a browser opens a page without a valid session, the service redirects it to the configured RoyComputing dashboard. The host supplies `ROYCOMPUTING_COMPUTER_ID` and `ROYCOMPUTING_COMPUTER_DOMAIN` through systemd. The service checks the hostname against that domain and the workspace’s `roy_unique_id` before extracting the website name. `DASHBOARD_ORIGIN` must be a single allowed login origin. The redirect carries the original path and query string through the dashboard and sign-in provider, so applications should keep credentials out of both. An explicit empty fragment prevents the browser from forwarding the original fragment.
 
 Only top-level GET document navigations with browser Fetch Metadata start automatic sign-in. Requests without a session from API clients, WebSockets and embedded pages receive 401 without a Basic Auth challenge when otherwise allowed. Origin checks reject forbidden requests with 403.
 
-## Opening the workspace desktop
+## Embedding private websites
 
-When you select Desktop, the signed-in dashboard requests a ticket for `desktop-<roy_unique_id>.<computer-domain>`. Your browser submits the ticket directly into the desktop iframe. Only this hostname accepts an iframe login, and the same dashboard origin and ticket checks apply. The desktop’s Caddy configuration limits which pages can frame it.
+The dashboard can sign in to a private website inside an iframe. For example, when you select Desktop, the dashboard requests a ticket for `desktop-<roy_unique_id>.<computer-domain>` and your browser submits the form into the desktop iframe. The service recognizes an iframe navigation from the browser’s Fetch Metadata and checks the dashboard origin and ticket.
 
 The iframe gets a separate `__Host-roy-embedded-session` cookie with `Secure`, `HttpOnly`, `Path=/`, `SameSite=None` and [`Partitioned`](https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Third-party_cookies/Partitioned_cookies). Browsers that support partitioning keep this cookie under the dashboard’s top-level site. If your browser blocks embedded sessions, “Open desktop in a new tab” uses the regular website sign-in flow.
 
 Caddy checks the session for the viewer and its WebSocket connection. It removes both Roy cookies and supplies the workspace’s KasmVNC password only on requests to KasmVNC. The host stores that credential in the desktop site file, readable by root and the Caddy group. The password stays out of the browser and the dashboard.
 
+Caddy adds a `frame-ancestors` policy that allows only the dashboard and the website itself to frame its pages. Applications can restrict framing further. In staging, a login pattern like `https://*-dashboard.example.org:*` becomes `https://*.example.org:*` for framing because CSP only supports a wildcard for an entire DNS label.
+
+The service rejects cross-origin browser API requests, including requests from another private website in the same workspace.
+
 ## Sign-out and revocation
 
-A same-origin `POST /_roy/logout` invalidates the sessions whose cookies the browser sends and expires those cookies. The browser can hold separate desktop sessions in different partitions. Signing out of RoyComputing alone leaves website sessions active. The host supports three scopes for revoking outstanding tickets and sessions. The examples below cover a single website, every website in a workspace and the entire computer, respectively.
+A same-origin `POST /_roy/logout` invalidates the sessions whose cookies the browser sends and expires those cookies. The browser can hold separate embedded sessions in different partitions. Signing out of RoyComputing alone leaves website sessions active. The host supports three scopes for revoking outstanding tickets and sessions. The examples below cover a single website, every website in a workspace and the entire computer, respectively.
 
 ```sh
 roy-caddy-auth revoke --site editor-2d6b5a9e0f3c.demo123.roycomputing.net
@@ -118,7 +122,7 @@ Revocation takes effect on the next request or handshake. Established WebSockets
 
 ## What the service trusts
 
-- RoyComputing verifies the computer assignment and resolves the workspace, hostname and upstream before requesting a ticket. The service trusts the site configuration and the control socket. It does not inspect Incus containers or detect reassignment. Renaming a workspace requires updating its `.incus` address in Caddy. Reusing a name or reassigning a computer requires revoking access and removing obsolete routes.
+- Before requesting a ticket, RoyComputing verifies the computer assignment, matches the workspace ID to a single running workspace and checks for the website’s `.private.caddy` file. The service trusts Caddy’s configuration to route requests to the correct application. It does not inspect Incus containers or detect reassignment. Renaming a workspace requires updating its `.incus` address in Caddy. Reusing a name or reassigning a computer requires revoking access and removing obsolete routes.
 - The service owns `/run/roy-caddy-auth` (0750). Only the service account and root can use `control.sock` (0600) to issue tickets or revoke access. Caddy uses `auth.sock` (0660) for login, logout and verification.
 - A session grants access to the whole website. Applications on that origin can act with the browser's privileges.
 
@@ -137,8 +141,8 @@ pnpm build
 node test/integration.mjs
 ```
 
-The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. The `--directory` option lets tests isolate their sockets from a running service. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
+The integration test runs the compiled executable, Caddy and a temporary application over local Unix sockets. Tests use `--directory` for temporary sockets. The executable at `dist/roy-caddy-auth` includes the runtime. Neither Node nor Bun needs to be installed on the RoyComputing computer host.
 
-The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.4.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
+The [build workflow](.github/workflows/check.yml) tests Linux x64 and ARM64 binaries. A matching version tag such as `v0.5.0` triggers the [release workflow](.github/workflows/release.yml), which publishes both binaries to GitHub Releases. Each release has its own versioned download URLs.
 
 When reporting a problem, use synthetic hostnames and redact credentials and request bodies. Keep sensitive security reports out of public issues.

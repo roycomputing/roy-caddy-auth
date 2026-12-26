@@ -105,6 +105,9 @@ test("standalone binary, permissions and Caddy request flow", async (t) => {
       "__Host-roy-session=invalid; Secure; Path=/",
       "__Host-roy-embedded-session=invalid; Secure; Path=/",
     ]);
+    if (req.url === "/deny-frame") res.setHeader("X-Frame-Options", "deny");
+    if (req.url === "/own-policy")
+      res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
     if (req.url === "/app.js") {
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.setHeader("ETag", '"v1"');
@@ -234,7 +237,24 @@ http:// {
     assert.equal((await send(proxy, path)).code, 401, path);
     assert.equal((await send(proxy, path, { cookie })).code, 200, path);
   }
+  const sibling = {
+    cookie,
+    origin: `https://chat-${workspace}.demo123.roycomputing.net`,
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
+  };
+  assert.equal((await send(proxy, "/chat", sibling)).code, 403);
+  assert.equal((await send(proxy, "/chat", sibling, "data")).code, 403);
   const ok = await send(proxy, "/chat", { cookie, "X-Roy-Cookies": "forged" });
+  const policy = `frame-ancestors 'self' ${origin}`;
+  assert.equal(ok.headers["content-security-policy"], policy);
+  assert.equal(loaded.headers["content-security-policy"], policy);
+  for (const path of ["/deny-frame", "/own-policy"]) {
+    const headers = (await send(proxy, path, { cookie })).headers;
+    assert.ok(headers["content-security-policy"].includes("frame-ancestors 'none'"));
+    assert.ok(headers["content-security-policy"].includes(policy));
+  }
   assert.equal(ok.code, 200);
   assert.deepEqual(JSON.parse(ok.text), { cookies: "", bytes: 0 });
   assert.deepEqual(ok.headers["set-cookie"].filter(Boolean), ["theme=dark; Path=/"]);

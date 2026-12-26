@@ -13,13 +13,14 @@ const origin = "https://app.example.com";
 const request = { site, workspace, path: "/project/123" };
 const target = issueSchema.parse(request);
 const cookieName = "__Host-roy-session";
+const domain = "demo123.test.roycomputing.net";
 
 function fixture(origins = origin) {
   const sessions = new Sessions();
   const proxy = proxyApp(sessions, loginOriginsSchema.parse(origins), {
     origin,
     computerId: "comp_aB3dE5gH7jK",
-    domain: "demo123.test.roycomputing.net",
+    domain,
   });
   const control = controlApp(sessions);
   const headers = { host: site, "X-Roy-Workspace": workspace };
@@ -68,25 +69,10 @@ test("login is a single-use, exact-origin POST bound to both site and workspace"
   );
 });
 
-test("only the computer's desktop accepts iframe logins from the dashboard", async () => {
-  const { sessions, login } = fixture();
-  const iframe = { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" };
-  assert.equal((await login(iframe)).status, 403);
-  assert.equal((await login()).status, 303);
-  for (const host of [
-    `desktop-${workspace}.demo123.roycomputing.net`,
-    `desktop-${other}.demo123.test.roycomputing.net`,
-    `desktop-editor-${workspace}.demo123.test.roycomputing.net`,
-  ]) {
-    const ticket = sessions.issue(issueSchema.parse({ site: host, workspace }));
-    assert.equal((await login({ host, ...iframe }, new URLSearchParams({ ticket }))).status, 403);
-  }
-});
-
-test("desktop sessions are separate for the dashboard iframe and a standalone tab", async () => {
+test("private site sessions are separate for the dashboard iframe and a standalone tab", async () => {
   const { sessions, proxy, headers, login, verify } = fixture();
-  const host = `desktop-${workspace}.demo123.test.roycomputing.net`;
-  const desktop = issueSchema.parse({ site: host, workspace, path: "/?resize=scale" });
+  const host = `editor-${workspace}.${domain}`;
+  const editor = issueSchema.parse({ site: host, workspace, path: "/?resize=scale" });
   const iframe = {
     host,
     "Sec-Fetch-Mode": "navigate",
@@ -94,7 +80,7 @@ test("desktop sessions are separate for the dashboard iframe and a standalone ta
     "Sec-Fetch-Site": "cross-site",
   };
   const page = { ...iframe, "Sec-Fetch-Dest": "document" };
-  const form = new URLSearchParams({ ticket: sessions.issue(desktop) });
+  const form = new URLSearchParams({ ticket: sessions.issue(editor) });
   assert.equal((await login({ ...iframe, origin: "https://other.example.org" }, form)).status, 403);
   assert.equal((await login({ ...iframe, "Sec-Fetch-Mode": "cors" }, form)).status, 403);
   const response = await login(iframe, form);
@@ -106,10 +92,12 @@ test("desktop sessions are separate for the dashboard iframe and a standalone ta
     /^__Host-roy-embedded-session=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=604800$/,
   );
   const embedded = header.split(";")[0];
-  const tab = await login(page, new URLSearchParams({ ticket: sessions.issue(desktop) }));
+  const tab = await login(page, new URLSearchParams({ ticket: sessions.issue(editor) }));
   const regular = tab.headers.get("set-cookie").split(";")[0];
   assert.equal((await verify(regular, page)).status, 204);
   assert.equal((await verify(regular, iframe)).status, 401);
+  assert.equal((await verify(regular, { ...iframe, "Sec-Fetch-Site": "same-site" })).status, 401);
+  assert.equal((await verify(regular, { ...iframe, "Sec-Fetch-Site": "same-origin" })).status, 204);
   assert.equal((await verify(embedded, iframe)).status, 204);
   assert.equal((await verify(embedded, page)).status, 401);
   assert.equal((await verify(embedded.replace("embedded-", ""), page)).status, 401);

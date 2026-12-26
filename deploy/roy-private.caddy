@@ -1,6 +1,9 @@
+# See https://github.com/roycomputing/roy-caddy-auth for how sign-in works.
+#
 # This snippet is imported before reverse_proxy in each private website's
-# HTTPS block on the RoyComputing computer host. Its argument is the
-# workspace's roy_unique_id, the last group of its Incus volatile.uuid.
+# HTTPS block on the RoyComputing computer host. Its only argument is the
+# workspace's roy_unique_id. The login API looks for the site's
+# .private.caddy file before issuing a ticket.
 # For example, the site block for editor-2d6b5a9e0f3c.demo123.roycomputing.net
 # contains the following line.
 #     import roy-private 2d6b5a9e0f3c
@@ -18,7 +21,7 @@
 		# browser can log in before it has a session. The response goes
 		# straight back to the browser to set or expire session cookies.
 		#
-		# On both requests to the auth service, Caddy overwrites any
+		# On all requests to the auth service, Caddy overwrites any
 		# client-supplied X-Roy-Workspace with the configured roy_unique_id
 		# and strips Authorization to keep application credentials private.
 		@royAuth path_regexp ^/_roy/(login|logout)$
@@ -27,8 +30,7 @@
 			header_up -Authorization
 		}
 
-		# X-Roy-Cookies carries the verifier's filtered cookie list. Caddy
-		# discards any client-supplied value before asking the verifier.
+		# Discard any client-supplied cookie list before asking the verifier.
 		request_header -X-Roy-Cookies
 
 		# For every other request, forward_auth sends a separate GET to
@@ -53,6 +55,28 @@
 		# only theme=dark.
 		request_header Cookie {http.request.header.X-Roy-Cookies}
 		request_header -X-Roy-Cookies
+
+		# Only the website itself and the dashboard can frame private pages.
+		# This production policy applies alongside the application's CSP.
+		# Browsers ignore X-Frame-Options when frame-ancestors is present,
+		# so preserve the application's DENY and SAMEORIGIN restrictions.
+		header +Content-Security-Policy "frame-ancestors 'self' https://app.roycomputing.com"
+		header {
+			+Content-Security-Policy "frame-ancestors 'none'"
+			match header X-Frame-Options DENY
+		}
+		header {
+			+Content-Security-Policy "frame-ancestors 'self'"
+			match header X-Frame-Options SAMEORIGIN
+		}
+
+		# Response matchers compare literal values. Deferred handlers run
+		# in reverse order, so normalize the two directives before matching.
+		header {
+			X-Frame-Options "(?i)^deny$" DENY
+			X-Frame-Options "(?i)^sameorigin$" SAMEORIGIN
+			defer
+		}
 
 		# defer waits until the application has supplied its response headers.
 		# Caddy blanks any Set-Cookie value that would overwrite either
